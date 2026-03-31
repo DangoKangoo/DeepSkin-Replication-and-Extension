@@ -1,0 +1,38 @@
+# Data
+data/*
+!data/.gitkeep
+
+# Model weights
+outputs/models/*
+!outputs/models/.gitkeep
+
+# Logs
+outputs/logs/*
+!outputs/logs/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# Environments
+.env
+.venv/
+venv/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# IDE
+.vscode/
+.idea/
+
+# Other repos / unrelated
+ham10000-class-imbalance-study/
+
+# OS
+Thumbs.db
+.DS_Store
