@@ -10,6 +10,10 @@ outputs/models/*
 outputs/logs/*
 !outputs/logs/.gitkeep
 
+# Figures (regenerable)
+outputs/figures/*
+!outputs/figures/.gitkeep
+
 # Python
 __pycache__/
 *.py[cod]

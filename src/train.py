@@ -1,9 +1,12 @@
 """Training loop for baseline and improved models."""
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import argparse
 import json
 import time
-from pathlib import Path
 
 import torch
 import torch.nn as nn
@@ -64,16 +67,32 @@ def validate(model, loader, criterion, device):
 
 
 def train(model_name: str = "baseline", sampling: str = "oversample",
-          apply_dull_razor: bool = False):
-    """Full training pipeline."""
+          apply_dull_razor: bool = False, lr: float = None, dropout: float = None,
+          epochs: int = None, save_suffix: str = None):
+    """Full training pipeline.
+
+    Args:
+        model_name: "baseline" or "improved"
+        sampling: "oversample", "undersample", or "none"
+        apply_dull_razor: whether to apply hair removal preprocessing
+        lr: learning rate override (defaults to config LEARNING_RATE)
+        dropout: dropout rate override (defaults to config DROPOUT)
+        epochs: epoch count override (defaults to config NUM_EPOCHS)
+        save_suffix: custom suffix for saved model/history files (defaults to model_name)
+    """
+    lr = lr or LEARNING_RATE
+    num_epochs = epochs or NUM_EPOCHS
+    save_name = save_suffix or model_name
+
     print(f"Training {model_name} on {DEVICE}")
     print(f"Sampling: {sampling} | Dull Razor: {apply_dull_razor}")
+    print(f"LR: {lr} | Dropout: {dropout or 'default'} | Epochs: {num_epochs}")
 
-    # Build model
+    # Build model (with optional dropout override)
     if model_name == "baseline":
-        model = build_baseline_model(pretrained=True)
+        model = build_baseline_model(pretrained=True, dropout=dropout)
     elif model_name == "improved":
-        model = build_improved_model(pretrained=True)
+        model = build_improved_model(pretrained=True, dropout=dropout)
     else:
         raise ValueError(f"Unknown model: {model_name}")
 
@@ -88,8 +107,8 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
 
     # Training setup
     criterion = nn.CrossEntropyLoss()
-    optimizer = Adam(model.parameters(), lr=LEARNING_RATE)
-    scheduler = CosineAnnealingLR(optimizer, T_max=NUM_EPOCHS) if model_name == "improved" else None
+    optimizer = Adam(model.parameters(), lr=lr)
+    scheduler = CosineAnnealingLR(optimizer, T_max=num_epochs) if model_name == "improved" else None
 
     # Training history
     history = {
@@ -98,7 +117,7 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
     }
     best_val_acc = 0.0
 
-    for epoch in range(1, NUM_EPOCHS + 1):
+    for epoch in range(1, num_epochs + 1):
         start = time.time()
 
         train_loss, train_acc = train_one_epoch(
@@ -117,7 +136,7 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
         history["val_acc"].append(val_acc)
 
         print(
-            f"Epoch {epoch:02d}/{NUM_EPOCHS} | "
+            f"Epoch {epoch:02d}/{num_epochs} | "
             f"Train Loss: {train_loss:.4f} Acc: {train_acc:.4f} | "
             f"Val Loss: {val_loss:.4f} Acc: {val_acc:.4f} | "
             f"{elapsed:.1f}s"
@@ -127,12 +146,12 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             MODEL_DIR.mkdir(parents=True, exist_ok=True)
-            torch.save(model.state_dict(), MODEL_DIR / f"{model_name}_best.pth")
+            torch.save(model.state_dict(), MODEL_DIR / f"{save_name}_best.pth")
             print(f"  -> Saved best model (val_acc={val_acc:.4f})")
 
     # Save training history
     LOG_DIR.mkdir(parents=True, exist_ok=True)
-    with open(LOG_DIR / f"{model_name}_history.json", "w") as f:
+    with open(LOG_DIR / f"{save_name}_history.json", "w") as f:
         json.dump(history, f, indent=2)
 
     print(f"\nTraining complete. Best val accuracy: {best_val_acc:.4f}")
@@ -144,6 +163,11 @@ if __name__ == "__main__":
     parser.add_argument("--model", choices=["baseline", "improved"], default="baseline")
     parser.add_argument("--sampling", choices=["oversample", "undersample", "none"], default="oversample")
     parser.add_argument("--dull-razor", action="store_true", help="Apply dull razor hair removal")
+    parser.add_argument("--lr", type=float, default=None, help="Learning rate override")
+    parser.add_argument("--dropout", type=float, default=None, help="Dropout rate override")
+    parser.add_argument("--epochs", type=int, default=None, help="Number of epochs override")
     args = parser.parse_args()
 
-    train(model_name=args.model, sampling=args.sampling, apply_dull_razor=args.dull_razor)
+    train(model_name=args.model, sampling=args.sampling,
+          apply_dull_razor=args.dull_razor, lr=args.lr,
+          dropout=args.dropout, epochs=args.epochs)

@@ -1,5 +1,9 @@
 """Explainability: GradCAM heatmaps and SHAP analysis."""
 
+import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
 import argparse
 
 import matplotlib.pyplot as plt
@@ -78,44 +82,67 @@ def generate_gradcam(model, model_name: str, dataloader, num_samples: int = 8):
 
 
 def generate_shap(model, model_name: str, dataloader, num_samples: int = 4):
-    """Generate SHAP explanations using GradientExplainer."""
+    """Generate SHAP explanations using partition-based explainer.
+
+    Uses shap.Explainer with an image masker instead of GradientExplainer,
+    which has compatibility issues with PyTorch 2.6+ autograd hooks.
+    """
     import shap
 
     model.eval()
+    model_cpu = model.cpu()
 
-    # Get a background batch and sample batch
-    background_batch, _ = next(iter(dataloader))
-    background = background_batch[:50].to(DEVICE)
-
+    # Collect sample images and labels from the dataloader
     test_images, test_labels = next(iter(dataloader))
-    test_images = test_images[:num_samples].to(DEVICE)
+    test_images = test_images[:num_samples]
+    test_labels = test_labels[:num_samples]
 
-    explainer = shap.GradientExplainer(model, background)
-    shap_values = explainer.shap_values(test_images)
-
-    # Denormalize for visualization
+    # Denormalize for visualization and for SHAP input (expects 0-255 uint8-like)
     mean = np.array([0.485, 0.456, 0.406])
     std = np.array([0.229, 0.224, 0.225])
-    test_np = test_images.cpu().numpy().transpose(0, 2, 3, 1)
+    test_np = test_images.numpy().transpose(0, 2, 3, 1)  # (N, H, W, 3)
     test_np = (test_np * std + mean).clip(0, 1)
 
-    # shap_values shape: (num_classes, num_samples, C, H, W) -> rearrange
-    shap_np = [s.transpose(0, 2, 3, 1) for s in shap_values]
+    # Convert to 0-255 float for SHAP masker
+    test_255 = (test_np * 255).astype(np.float32)
+
+    # Prediction function: takes (N, H, W, 3) float32 0-255, returns (N, num_classes)
+    def predict_fn(images):
+        import torch as _torch
+        imgs = _torch.tensor(images, dtype=_torch.float32).permute(0, 3, 1, 2) / 255.0
+        _mean = _torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1)
+        _std = _torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1)
+        imgs = (imgs - _mean) / _std
+        with _torch.no_grad():
+            out = model_cpu(imgs)
+            probs = _torch.softmax(out, dim=1)
+        return probs.numpy()
+
+    masker = shap.maskers.Image("inpaint_telea", test_255[0].shape)
+    explainer = shap.Explainer(predict_fn, masker, output_names=CLASS_NAMES)
+
+    # max_evals controls fidelity vs speed — 300 gives reasonable explanations
+    shap_values = explainer(test_255, max_evals=300)
+
+    # Get predictions for titles
+    with torch.no_grad():
+        preds = model_cpu(test_images).argmax(dim=1)
 
     fig, axes = plt.subplots(num_samples, 2, figsize=(8, 4 * num_samples))
     if num_samples == 1:
         axes = axes[np.newaxis, :]
 
     for i in range(num_samples):
-        pred_class = model(test_images[i:i+1]).argmax(dim=1).item()
-        shap_img = shap_np[pred_class][i]
+        pred_class = preds[i].item()
 
         axes[i, 0].imshow(test_np[i])
         axes[i, 0].set_title(f"True: {CLASS_NAMES[test_labels[i]]}", fontsize=10)
         axes[i, 0].axis("off")
 
-        # Show mean absolute SHAP values across channels
-        shap_magnitude = np.abs(shap_img).mean(axis=-1)
+        # SHAP values shape: (H, W, 3, num_classes) — take predicted class, mean over channels
+        shap_for_pred = shap_values.values[i][:, :, :, pred_class]  # (H, W, 3)
+        shap_magnitude = np.abs(shap_for_pred).mean(axis=-1)  # (H, W)
+
         axes[i, 1].imshow(test_np[i])
         axes[i, 1].imshow(shap_magnitude, cmap="hot", alpha=0.5)
         axes[i, 1].set_title(f"SHAP — Pred: {CLASS_NAMES[pred_class]}", fontsize=10)
@@ -127,6 +154,9 @@ def generate_shap(model, model_name: str, dataloader, num_samples: int = 4):
     fig.savefig(FIGURE_DIR / f"{model_name}_shap.png", dpi=150)
     plt.close(fig)
     print(f"SHAP saved to {FIGURE_DIR / f'{model_name}_shap.png'}")
+
+    # Move model back to original device
+    model.to(DEVICE)
 
 
 def explain(model_name: str):
