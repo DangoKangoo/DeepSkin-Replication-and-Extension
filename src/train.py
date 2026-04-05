@@ -1,4 +1,9 @@
-"""Training loop for baseline and improved models."""
+"""Training loop for baseline and improved models.
+
+Supports both the DenseNet169 baseline replication and the EfficientNet-B0
+improved model. Can be run directly from the command line or imported by
+the tuning script.
+"""
 
 import sys
 from pathlib import Path
@@ -23,6 +28,11 @@ from src.models.improved import build_improved_model
 
 
 def train_one_epoch(model, loader, criterion, optimizer, device):
+    """Run one full pass over the training set, updating model weights.
+
+    Returns:
+        Tuple of (average_loss, accuracy) for the epoch.
+    """
     model.train()
     running_loss = 0.0
     correct = 0
@@ -31,12 +41,14 @@ def train_one_epoch(model, loader, criterion, optimizer, device):
     for images, labels in tqdm(loader, desc="Train", leave=False):
         images, labels = images.to(device), labels.to(device)
 
+        # Standard forward-backward-update cycle
         optimizer.zero_grad()
         outputs = model(images)
         loss = criterion(outputs, labels)
         loss.backward()
         optimizer.step()
 
+        # Accumulate batch statistics (weighted by batch size for correct averaging)
         running_loss += loss.item() * images.size(0)
         _, predicted = outputs.max(1)
         total += labels.size(0)
@@ -47,6 +59,11 @@ def train_one_epoch(model, loader, criterion, optimizer, device):
 
 @torch.no_grad()
 def validate(model, loader, criterion, device):
+    """Evaluate model on validation set without computing gradients.
+
+    Returns:
+        Tuple of (average_loss, accuracy) for the validation set.
+    """
     model.eval()
     running_loss = 0.0
     correct = 0
@@ -88,7 +105,7 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
     print(f"Sampling: {sampling} | Dull Razor: {apply_dull_razor}")
     print(f"LR: {lr} | Dropout: {dropout or 'default'} | Epochs: {num_epochs}")
 
-    # Build model (with optional dropout override)
+    # ── Model setup ──────────────────────────────────────────────────────
     if model_name == "baseline":
         model = build_baseline_model(pretrained=True, dropout=dropout)
     elif model_name == "improved":
@@ -100,17 +117,20 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
     param_count = sum(p.numel() for p in model.parameters() if p.requires_grad)
     print(f"Trainable parameters: {param_count:,}")
 
-    # Data
+    # ── Data loaders ──────────────────────────────────────────────────────
+    # We only need train and val loaders here; test loader is used in evaluate.py
     train_loader, val_loader, _ = get_dataloaders(
         sampling=sampling, apply_dull_razor=apply_dull_razor,
     )
 
-    # Training setup
+    # ── Optimizer and scheduler ───────────────────────────────────────────
     criterion = nn.CrossEntropyLoss()
     optimizer = Adam(model.parameters(), lr=lr)
+    # Cosine annealing gradually reduces the LR — only used for the improved model
+    # to squeeze out extra performance during fine-tuning
     scheduler = CosineAnnealingLR(optimizer, T_max=num_epochs) if model_name == "improved" else None
 
-    # Training history
+    # ── Training loop ─────────────────────────────────────────────────────
     history = {
         "train_loss": [], "train_acc": [],
         "val_loss": [], "val_acc": [],
@@ -125,11 +145,13 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
         )
         val_loss, val_acc = validate(model, val_loader, criterion, DEVICE)
 
+        # Step the scheduler after each epoch (if active)
         if scheduler:
             scheduler.step()
 
         elapsed = time.time() - start
 
+        # Record metrics for later plotting
         history["train_loss"].append(train_loss)
         history["train_acc"].append(train_acc)
         history["val_loss"].append(val_loss)
@@ -142,14 +164,14 @@ def train(model_name: str = "baseline", sampling: str = "oversample",
             f"{elapsed:.1f}s"
         )
 
-        # Save best model
+        # Checkpoint: only keep the model with the highest validation accuracy
         if val_acc > best_val_acc:
             best_val_acc = val_acc
             MODEL_DIR.mkdir(parents=True, exist_ok=True)
             torch.save(model.state_dict(), MODEL_DIR / f"{save_name}_best.pth")
             print(f"  -> Saved best model (val_acc={val_acc:.4f})")
 
-    # Save training history
+    # Save full training history as JSON for plotting in evaluate.py
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     with open(LOG_DIR / f"{save_name}_history.json", "w") as f:
         json.dump(history, f, indent=2)

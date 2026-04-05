@@ -1,4 +1,9 @@
-"""Runtime benchmarking: compare baseline vs improved model efficiency."""
+"""Runtime benchmarking: compare baseline vs improved model efficiency.
+
+Measures parameter count, inference latency, GPU memory usage, and
+checkpoint size — used in the technical report to justify the
+EfficientNet-B0 improvement over DenseNet169.
+"""
 
 import sys
 from pathlib import Path
@@ -16,7 +21,7 @@ from src.models.improved import build_improved_model
 
 
 def count_parameters(model):
-    """Count total and trainable parameters."""
+    """Count total and trainable parameters in the model."""
     total = sum(p.numel() for p in model.parameters())
     trainable = sum(p.numel() for p in model.parameters() if p.requires_grad)
     return total, trainable
@@ -24,15 +29,20 @@ def count_parameters(model):
 
 def measure_inference_speed(model, device, input_size=(1, 3, 224, 224),
                             warmup_runs=20, timed_runs=100):
-    """Measure average inference time per image in milliseconds."""
+    """Measure average inference time per image in milliseconds.
+
+    Runs several warmup passes first to let the GPU reach steady state,
+    then times a larger batch of runs and averages.
+    """
     model.eval()
     dummy = torch.randn(*input_size, device=device)
 
-    # Warm up GPU
+    # Warmup: let GPU kernels compile and caches fill
     with torch.no_grad():
         for _ in range(warmup_runs):
             model(dummy)
 
+    # Sync GPU before starting the timer (ensures warmup is truly done)
     if device.type == "cuda":
         torch.cuda.synchronize()
 
@@ -40,19 +50,24 @@ def measure_inference_speed(model, device, input_size=(1, 3, 224, 224),
     with torch.no_grad():
         for _ in range(timed_runs):
             model(dummy)
+    # Sync again so all GPU work is finished before we stop the timer
     if device.type == "cuda":
         torch.cuda.synchronize()
     elapsed = time.perf_counter() - start
 
-    return (elapsed / timed_runs) * 1000  # ms per image
+    return (elapsed / timed_runs) * 1000  # convert to ms per image
 
 
 def measure_gpu_memory(model, device, input_size=(1, 3, 224, 224)):
-    """Measure peak GPU memory during inference (MB). Returns None if CPU."""
+    """Measure peak GPU memory allocated during a single inference pass (MB).
+
+    Returns None when running on CPU since the metric isn't meaningful.
+    """
     if device.type != "cuda":
         return None
 
     model.eval()
+    # Reset stats so we only capture this model's memory footprint
     torch.cuda.reset_peak_memory_stats(device)
     dummy = torch.randn(*input_size, device=device)
 
@@ -64,7 +79,7 @@ def measure_gpu_memory(model, device, input_size=(1, 3, 224, 224)):
 
 
 def get_checkpoint_size_mb(model_name: str):
-    """Get saved checkpoint file size in MB."""
+    """Get the on-disk size of the saved model checkpoint in MB."""
     path = MODEL_DIR / f"{model_name}_best.pth"
     if path.exists():
         return path.stat().st_size / (1024 ** 2)
@@ -72,13 +87,16 @@ def get_checkpoint_size_mb(model_name: str):
 
 
 def get_avg_epoch_time(model_name: str):
-    """Extract average training time per epoch from history (if timing was logged)."""
+    """Return the number of epochs the model was trained for.
+
+    Note: per-epoch timing isn't stored in the current history format,
+    so this returns the epoch count as a proxy.
+    """
     history_path = LOG_DIR / f"{model_name}_history.json"
     if not history_path.exists():
         return None
     with open(history_path) as f:
         history = json.load(f)
-    # Training time isn't in the current history format, return epoch count instead
     return len(history.get("train_loss", []))
 
 

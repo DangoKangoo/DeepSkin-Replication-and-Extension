@@ -1,4 +1,8 @@
-"""Evaluation: metrics, confusion matrix, training curves, AUC-ROC."""
+"""Evaluation: metrics, confusion matrix, training curves, AUC-ROC.
+
+Loads a trained model checkpoint, runs it on the held-out test set,
+and produces classification metrics plus visualizations used in the report.
+"""
 
 import sys
 from pathlib import Path
@@ -27,7 +31,13 @@ from src.models.improved import build_improved_model
 
 @torch.no_grad()
 def get_predictions(model, loader, device):
-    """Run model on dataloader and collect predictions + probabilities."""
+    """Run model on a dataloader and collect ground-truth labels, predicted
+    classes, and softmax probabilities for every sample.
+
+    Returns:
+        Tuple of (y_true, y_pred, y_prob) as numpy arrays.
+        y_prob has shape (N, NUM_CLASSES) — needed for AUC-ROC calculation.
+    """
     model.eval()
     all_labels = []
     all_preds = []
@@ -36,6 +46,7 @@ def get_predictions(model, loader, device):
     for images, labels in tqdm(loader, desc="Evaluating"):
         images = images.to(device)
         outputs = model(images)
+        # Convert raw logits to probabilities for AUC computation
         probs = torch.softmax(outputs, dim=1)
 
         all_labels.append(labels.numpy())
@@ -50,7 +61,7 @@ def get_predictions(model, loader, device):
 
 
 def plot_confusion_matrix(y_true, y_pred, model_name: str):
-    """Plot and save confusion matrix."""
+    """Plot and save a heatmap confusion matrix showing per-class performance."""
     cm = confusion_matrix(y_true, y_pred)
     fig, ax = plt.subplots(figsize=(10, 8))
     sns.heatmap(cm, annot=True, fmt="d", cmap="Blues",
@@ -102,12 +113,17 @@ def plot_training_curves(model_name: str):
 
 
 def evaluate_model(model_name: str):
-    """Full evaluation pipeline for a trained model."""
+    """Full evaluation pipeline for a trained model.
+
+    Loads the best checkpoint, runs inference on the test split, prints
+    a full classification report, and generates confusion matrix + training
+    curve figures for the report.
+    """
     print(f"\n{'='*60}")
     print(f"Evaluating: {model_name}")
     print(f"{'='*60}")
 
-    # Load model
+    # Build model architecture (no pretrained weights — we load our own checkpoint)
     if model_name == "baseline":
         model = build_baseline_model(pretrained=False)
     else:
@@ -118,22 +134,24 @@ def evaluate_model(model_name: str):
         print(f"No weights found at {weights_path}. Train the model first.")
         return
 
+    # Load trained weights into the model
     model.load_state_dict(torch.load(weights_path, map_location=DEVICE, weights_only=True))
     model = model.to(DEVICE)
 
-    # Get test predictions
+    # Use the test split with no sampling (raw distribution) for fair evaluation
     _, _, test_loader = get_dataloaders(sampling="none")
     y_true, y_pred, y_prob = get_predictions(model, test_loader, DEVICE)
 
-    # Classification report
+    # Per-class precision, recall, F1 breakdown
     print("\nClassification Report:")
     print(classification_report(y_true, y_pred, target_names=CLASS_NAMES, digits=4))
 
-    # Overall metrics
+    # Weighted-average metrics (accounts for class imbalance)
     acc = accuracy_score(y_true, y_pred)
     precision, recall, f1, _ = precision_recall_fscore_support(
         y_true, y_pred, average="weighted",
     )
+    # One-vs-rest AUC using softmax probabilities
     auc = roc_auc_score(y_true, y_prob, multi_class="ovr", average="weighted")
 
     print(f"Accuracy:  {acc:.4f}")
@@ -142,7 +160,7 @@ def evaluate_model(model_name: str):
     print(f"F1-Score:  {f1:.4f}")
     print(f"AUC-ROC:   {auc:.4f}")
 
-    # Plots
+    # Generate and save visualizations
     plot_confusion_matrix(y_true, y_pred, model_name)
     plot_training_curves(model_name)
     print(f"\nFigures saved to {FIGURE_DIR}")
